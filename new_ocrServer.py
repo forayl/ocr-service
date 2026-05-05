@@ -372,6 +372,11 @@ def ocrRecognize():
             result = recognize_text_only(recModel, raw_image)
         else:
             raise
+
+    if result:
+        best_item = max(result, key=lambda x: x[1])
+        result = [best_item]
+
     save_request_image(raw_image, flow_name, result[0][0] if result else "ocr")
     return flask.jsonify({"result": result})
 
