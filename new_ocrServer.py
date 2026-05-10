@@ -296,6 +296,44 @@ def top_left_from_box(box):
     return [int(min(xs)), int(min(ys))]
 
 
+def draw_ocr_annotations(image, annotations):
+    canvas = image.copy()
+    if canvas is None or canvas.size == 0:
+        return image
+
+    h, w = canvas.shape[:2]
+    fallback_y = 26
+    for item in annotations:
+        box = to_plain(item.get("box") or [])
+        text = str(item.get("text") or "")
+        score = item.get("score")
+        label = text if score is None else f"{text} ({float(score):.2f})"
+
+        draw_x, draw_y = 8, fallback_y
+        points = []
+        for point in box:
+            if isinstance(point, (list, tuple)) and len(point) >= 2:
+                x = max(0, min(w - 1, int(float(point[0]))))
+                y = max(0, min(h - 1, int(float(point[1]))))
+                points.append([x, y])
+
+        if len(points) >= 2:
+            poly = np.array(points, dtype=np.int32).reshape((-1, 1, 2))
+            cv2.polylines(canvas, [poly], isClosed=True, color=(0, 255, 0), thickness=2)
+            draw_x = points[0][0]
+            draw_y = max(20, points[0][1] - 6)
+        else:
+            fallback_y = min(h - 10, fallback_y + 28)
+
+        if label:
+            draw_x = max(0, min(w - 1, draw_x))
+            draw_y = max(20, min(h - 2, draw_y))
+            cv2.putText(canvas, label, (draw_x, draw_y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(canvas, label, (draw_x, draw_y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1, cv2.LINE_AA)
+
+    return canvas
+
+
 def save_request_image(image, flow_name, suffix="ocr"):
     current_time = get_current_time()
     current_date = "_".join(current_time.split("_")[:3])
@@ -363,21 +401,33 @@ def create_ppocrv5_models(args):
 def ocrRecognize():
     raw_image = read_request_image()
     flow_name = flask.request.form.get("flowName", "ocrRecognize")
-    try:
-        result = recognize_without_boxes(ocrModel, recModel, raw_image, defaultDet)
-    except NotImplementedError as exc:
-        # Paddle 3.3.x may fail on CPU+det due to oneDNN PIR op conversion.
-        if defaultDet and "ConvertPirAttribute2RuntimeAttribute" in str(exc):
-            logging.warning("CPU det path is unavailable in current Paddle runtime; fallback to rec-only.")
-            result = recognize_text_only(recModel, raw_image)
-        else:
-            raise
+    result = []
+    annotations = []
+    if defaultDet:
+        try:
+            rows = detect_and_recognize(ocrModel, raw_image)
+        except NotImplementedError as exc:
+            # Paddle 3.3.x may fail on CPU+det due to oneDNN PIR op conversion.
+            if "ConvertPirAttribute2RuntimeAttribute" in str(exc):
+                logging.warning("CPU det path is unavailable in current Paddle runtime; fallback to rec-only.")
+                rows = []
+            else:
+                raise
 
-    if result:
-        best_item = max(result, key=lambda x: x[1])
-        result = [best_item]
+        if rows:
+            best_box, best_info = max(rows, key=lambda item: item[1][1])
+            result = [best_info]
+            annotations = [{"box": best_box, "text": best_info[0], "score": best_info[1]}]
 
-    save_request_image(raw_image, flow_name, result[0][0] if result else "ocr")
+    if not result:
+        result = recognize_text_only(recModel, raw_image)
+        if result:
+            annotations = [{"text": result[0][0], "score": result[0][1]}]
+
+    save_image = draw_ocr_annotations(raw_image, annotations)
+    base_suffix = result[0][0] if result else "ocr"
+    save_request_image(raw_image, flow_name, f"{base_suffix}_raw")
+    save_request_image(save_image, flow_name, f"{base_suffix}_annotated")
     return flask.jsonify({"result": result})
 
 
@@ -410,6 +460,7 @@ def multiRowOcrRecognize():
     result_dict = {"result": []}
     det = defaultDet
     flow_name = flask.request.form.get("flowName", "ocrRecognize")
+    annotations = []
 
     if det:
         try:
@@ -424,13 +475,18 @@ def multiRowOcrRecognize():
         logging.info("multiRowOcrRecognize result: %s", result)
         for boxes, text_info in result:
             result_dict["result"].append([top_left_from_box(boxes), text_info[0]])
+            annotations.append({"box": boxes, "text": text_info[0], "score": text_info[1]})
     else:
         result = recognize_text_only(recModel, raw_image)
         logging.info("ocrRecognize result: %s", result)
         result_dict["result"] = result
+        for text, score in result:
+            annotations.append({"text": text, "score": score})
 
     suffix = "_".join([str(item[-1]) for item in result_dict["result"][:3]]) if result_dict["result"] else "ocr"
-    save_request_image(raw_image, flow_name, suffix)
+    save_image = draw_ocr_annotations(raw_image, annotations)
+    save_request_image(raw_image, flow_name, f"{suffix}_raw")
+    save_request_image(save_image, flow_name, f"{suffix}_annotated")
     return flask.jsonify(result_dict)
 
 

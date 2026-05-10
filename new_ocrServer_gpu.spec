@@ -146,7 +146,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="old-ocr-gpu",
+    name="ocr-gpu",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -166,5 +166,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="old-ocr-gpu",
+    name="ocr-gpu",
 )
